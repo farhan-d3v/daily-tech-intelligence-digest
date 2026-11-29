@@ -1,0 +1,99 @@
+import time
+from google.genai import errors
+
+from app.database import SessionLocal
+from app.models.articles import Article
+
+from app.services.gemini_service import analyze_article
+
+
+def analyze_with_retry(title, description, category):
+
+    for attempt in range(1, 4):
+
+        try:
+            return analyze_article(
+                title=title,
+                description=description,
+                category=category
+            )
+
+        except errors.APIError as e:
+
+            status_code = e.code
+
+            if status_code not in [429, 500, 502, 503, 504]:
+                raise
+
+            print(f"Temporary Gemini API error: {status_code}")
+
+            if attempt < 3:
+                wait_time = 2 ** attempt
+                print(f"Retrying in {wait_time} seconds...")
+                time.sleep(wait_time)
+
+            else:
+                raise
+
+
+def process_articles():
+
+    successful = 0
+    failed = 0
+    skipped = 0
+
+    db = SessionLocal()
+
+    try:
+        articles = db.query(Article).filter(
+            Article.llm_processed == False,
+            Article.category == "vulnerability"
+        ).order_by(
+            Article.published_at.asc()
+        ).limit(5).all()
+
+        print(f"Articles selected for processing: {len(articles)}")
+
+        for article in articles:
+
+            if not article.original_description or not article.original_description.strip():
+                print(f"Skipped (empty description): {article.title}")
+                skipped += 1
+                continue
+
+            try:
+                result = analyze_with_retry(
+                    title=article.title,
+                    description=article.original_description,
+                    category=article.category
+                )
+
+                article.summary = result["summary"]
+                article.subcategory = result["subcategory"]
+                article.importance = result["importance"]
+                article.llm_processed = True
+
+                db.commit()
+                successful += 1
+
+                print(f"Successfully processed: {article.title}")
+
+            except Exception as e:
+                db.rollback()
+                failed += 1
+
+                print(f"Failed to process: {article.title}")
+                print("Error:", e)
+
+        print("\n========== PROCESSING REPORT ==========")
+        print("Total selected:", len(articles))
+        print("Successfully processed:", successful)
+        print("Failed:", failed)
+        print("Skipped:", skipped)
+        print("=======================================")
+
+    finally:
+        db.close()
+
+if __name__ == "__main__":
+    process_articles()
