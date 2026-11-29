@@ -69,6 +69,7 @@ def delete_technology(watchlist_id: int, db: Session = Depends(get_db)):
     return {"message": "Technology removed from watchlist."}
 
 
+
 @router.get("/alerts/", response_model=list[AlertResponse])
 def get_alerts(db: Session = Depends(get_db)):
 
@@ -76,6 +77,7 @@ def get_alerts(db: Session = Depends(get_db)):
         db.query(Alert, Watchlist, Article)
         .join(Watchlist, Alert.watchlist_id == Watchlist.id)
         .join(Article, Alert.article_id == Article.id)
+        .filter(Alert.is_read.is_(False))
         .order_by(Alert.created_at.desc())
         .all()
     )

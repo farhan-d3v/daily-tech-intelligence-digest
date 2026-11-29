@@ -10,6 +10,7 @@ from apscheduler.triggers.cron import CronTrigger
 from app.collectors.tech_news import fetch_tech_news
 from app.collectors.ai_updates import fetch_ai_updates
 from app.collectors.vulnerabilities import fetch_nvd_vulnerabilities
+from app.collectors.osv_vulnerabilities import fetch_osv_vulnerabilities
 from app.services.article_processor import process_articles
 from app.services.alert_service import generate_alerts
 
@@ -55,6 +56,7 @@ def run_daily_workflow():
         ("Technology News", fetch_tech_news),
         ("AI Updates", fetch_ai_updates),
         ("Vulnerabilities", fetch_nvd_vulnerabilities),
+        ("OSV Vulnerabilities", fetch_osv_vulnerabilities),
         ("AI Article Processing", process_articles),
         ("Watchlist Alert Generation", generate_alerts)
     ]

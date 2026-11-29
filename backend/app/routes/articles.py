@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 from app.database import SessionLocal
 from app.models.articles import Article
 from app.schemas.article import ArticleResponse
+from app.models.source_health import SourceHealth
 
 router = APIRouter(
     prefix="/articles",
@@ -101,3 +102,31 @@ def get_vulnerabilities(
     ).order_by(
         Article.published_at.desc()
     ).offset(skip).limit(limit).all()
+
+# Get source freshness and collection status
+@router.get("/source-health")
+def get_source_health(
+    db: Session = Depends(get_db)
+):
+
+    sources = db.query(SourceHealth).order_by(
+        SourceHealth.category,
+        SourceHealth.source_name
+    ).all()
+
+    return [
+        {
+            "source_name": source.source_name,
+            "category": source.category,
+            "source_url": source.source_url,
+            "fetch_status": source.fetch_status,
+            "last_checked_at": source.last_checked_at,
+            "last_successful_fetch_at": source.last_successful_fetch_at,
+            "latest_published_at": source.latest_published_at,
+            "total_fetched": source.total_fetched,
+            "recent_articles": source.recent_articles,
+            "inserted_articles": source.inserted_articles,
+            "error_message": source.error_message,
+        }
+        for source in sources
+    ]

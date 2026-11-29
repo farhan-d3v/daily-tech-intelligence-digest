@@ -2,11 +2,11 @@
 import feedparser
 
 from datetime import datetime, timedelta, timezone
-
 from sqlalchemy import func, or_
 
 from app.database import SessionLocal
 from app.models.articles import Article
+from app.services.source_health_service import record_source_health
 
 
 RSS_FEEDS = {
@@ -17,14 +17,6 @@ RSS_FEEDS = {
 
 
 def get_published_date(entry):
-    """
-    Get the article date.
-
-    Prefer published_parsed.
-    Use updated_parsed if publication date is unavailable.
-    Convert the result to timezone-aware UTC.
-    """
-
     parsed_date = (
         entry.get("published_parsed")
         or entry.get("updated_parsed")
@@ -50,41 +42,40 @@ def fetch_ai_updates():
         inserted_count = 0
         missing_date_count = 0
         duplicate_count = 0
+        latest_published_at = None
 
         print("\n======================================")
         print("Fetching from:", source)
         print("Feed URL:", rss_url)
 
-        feed = feedparser.parse(rss_url)
-
-        print("HTTP Status:", feed.get("status"))
-        print("Feed parsing error:", feed.get("bozo", 0))
-        print("Total articles fetched:", len(feed.entries))
-        print("\nNewest 5 articles:")
-
-        for entry in feed.entries[:5]:
-            print("Title:", entry.get("title"))
-            print("Published:", entry.get("published"))
-            print("Updated:", entry.get("updated"))
-            print("--------------------")
-
-        if feed.get("bozo"):
-            print("Parsing details:", feed.get("bozo_exception"))
-
         db = SessionLocal()
 
         try:
+            feed = feedparser.parse(rss_url)
+
+            print("HTTP Status:", feed.get("status"))
+            print("Feed parsing error:", bool(feed.get("bozo")))
+            print("Total articles fetched:", len(feed.entries))
+
+            if feed.get("bozo"):
+                raise ValueError(
+                    f"RSS parsing failed: {feed.get('bozo_exception')}"
+                )
 
             for entry in feed.entries:
 
                 published_date = get_published_date(entry)
 
-                # Track entries without usable dates.
                 if not published_date:
                     missing_date_count += 1
                     continue
 
-                # Keep only articles from the last 24 hours.
+                if (
+                    latest_published_at is None
+                    or published_date > latest_published_at
+                ):
+                    latest_published_at = published_date
+
                 if published_date < last24_hr or published_date > now:
                     continue
 
@@ -97,7 +88,6 @@ def fetch_ai_updates():
                     print("Skipping entry with missing title or URL")
                     continue
 
-                # Check for existing URL or title.
                 existing_article = db.query(Article).filter(
                     or_(
                         Article.url == url,
@@ -126,27 +116,46 @@ def fetch_ai_updates():
                 )
 
                 db.add(article)
-                db.commit()
-
                 inserted_count += 1
 
                 print("Inserted:", title)
 
-        except Exception as e:
+            db.commit()
+
+            record_source_health(
+                source_name=source,
+                category="ai_updates",
+                source_url=rss_url,
+                fetch_status="success",
+                total_fetched=len(feed.entries),
+                recent_articles=recent_count,
+                inserted_articles=inserted_count,
+                latest_published_at=latest_published_at,
+            )
+
+        except Exception as error:
 
             db.rollback()
 
             print("Error processing source:", source)
-            print("Error:", e)
+            print("Error:", error)
 
-            raise
+            record_source_health(
+                source_name=source,
+                category="ai_updates",
+                source_url=rss_url,
+                fetch_status="failed",
+                total_fetched=0,
+                recent_articles=recent_count,
+                inserted_articles=0,
+                error_message=str(error),
+            )
 
         finally:
             db.close()
 
-        # Report statistics separately for each source.
         print("\nSOURCE REPORT:", source)
-        print("Total fetched:", len(feed.entries))
+        print("Total fetched:", len(feed.entries) if 'feed' in locals() else 0)
         print("Within last 24 hours:", recent_count)
         print("Missing dates:", missing_date_count)
         print("Duplicates:", duplicate_count)

@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 const API = "http://localhost:8000";
+const ALERT_CHECK_INTERVAL = 15000;
 
 const sections = {
   dashboard: {
@@ -40,13 +41,19 @@ export default function Home() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
+  const [sourceHealth, setSourceHealth] = useState([]);
+  const [sourceHealthLoading, setSourceHealthLoading] = useState(true);
+  const [sourceHealthError, setSourceHealthError] = useState("");
+
   const [watchlist, setWatchlist] = useState([]);
   const [alerts, setAlerts] = useState([]);
   const [technology, setTechnology] = useState("");
   const [watchlistMessage, setWatchlistMessage] = useState("");
   const [watchlistLoading, setWatchlistLoading] = useState(false);
 
-  // Fetch articles for the selected article section
+  const [markingAlertId, setMarkingAlertId] = useState(null);
+
+  // Fetch articles for the selected section.
   useEffect(() => {
     async function fetchArticles() {
       if (!sections[activeSection]) {
@@ -79,7 +86,29 @@ export default function Home() {
     fetchArticles();
   }, [activeSection]);
 
-  // Fetch watchlist and alerts
+  // Fetch source health information.
+  useEffect(() => {
+    async function fetchSourceHealth() {
+      try {
+        const response = await fetch(`${API}/articles/source-health`);
+
+        if (!response.ok) {
+          throw new Error("Failed to fetch source health");
+        }
+
+        const data = await response.json();
+        setSourceHealth(data);
+      } catch (err) {
+        setSourceHealthError(err.message);
+      } finally {
+        setSourceHealthLoading(false);
+      }
+    }
+
+    fetchSourceHealth();
+  }, []);
+
+  // Fetch watchlist and unread alerts.
   const fetchWatchlistAndAlerts = useCallback(async () => {
     try {
       const [watchlistResponse, alertsResponse] = await Promise.all([
@@ -102,7 +131,23 @@ export default function Home() {
     }
   }, []);
 
-  // Add a technology to the watchlist
+  // Automatically refresh unread alerts every 15 seconds.
+  useEffect(() => {
+    const timeoutId = setTimeout(() => {
+      fetchWatchlistAndAlerts();
+    }, 0);
+
+    const intervalId = setInterval(() => {
+      fetchWatchlistAndAlerts();
+    }, ALERT_CHECK_INTERVAL);
+
+    return () => {
+      clearTimeout(timeoutId);
+      clearInterval(intervalId);
+    };
+  }, [fetchWatchlistAndAlerts]);
+
+  // Add a technology to the watchlist.
   async function handleAddTechnology(event) {
     event.preventDefault();
 
@@ -135,6 +180,7 @@ export default function Home() {
 
       setTechnology("");
       setWatchlistMessage("Technology added successfully.");
+
       await fetchWatchlistAndAlerts();
     } catch (err) {
       setWatchlistMessage(err.message);
@@ -143,7 +189,7 @@ export default function Home() {
     }
   }
 
-  // Remove a technology from the watchlist
+  // Remove a technology from the watchlist.
   async function handleDeleteTechnology(id) {
     setWatchlistLoading(true);
     setWatchlistMessage("");
@@ -158,6 +204,7 @@ export default function Home() {
       }
 
       setWatchlistMessage("Technology removed successfully.");
+
       await fetchWatchlistAndAlerts();
     } catch (err) {
       setWatchlistMessage(err.message);
@@ -166,28 +213,39 @@ export default function Home() {
     }
   }
 
-  // Mark an alert as read
+  // Mark an alert as read.
   async function handleMarkAlertRead(id) {
+    if (markingAlertId !== null) return;
+
+    setMarkingAlertId(id);
+
     try {
       const response = await fetch(`${API}/alerts/${id}/read`, {
         method: "PATCH",
       });
 
+      const data = await response.json().catch(() => ({}));
+
       if (!response.ok) {
-        throw new Error("Failed to update alert.");
+        throw new Error(data.detail || "Failed to update alert.");
       }
 
-      await fetchWatchlistAndAlerts();
+      // Remove the alert from the unread list.
+      // The navigation counter updates automatically.
+      setAlerts((previousAlerts) =>
+        previousAlerts.filter((alert) => alert.id !== id)
+      );
     } catch (err) {
       setWatchlistMessage(err.message);
+    } finally {
+      setMarkingAlertId(null);
     }
   }
 
   return (
     <div className="min-h-screen bg-[#0b1120] text-slate-100 md:flex">
-
       {/* SIDEBAR */}
-      <aside className="w-full border-b border-slate-800 bg-[#0f172a] p-5 md:min-h-screen md:w-64 md:border-b-0 md:border-r">
+      <aside className="w-full border-b border-slate-800 bg-[#0f172a] p-5 md:sticky md:top-0 md:h-screen md:w-64 md:shrink-0 md:self-start md:overflow-y-auto md:border-b-0 md:border-r">
         <h1 className="text-lg font-bold">
           <span className="text-cyan-400">◈</span>{" "}
           Tech Intelligence
@@ -210,7 +268,15 @@ export default function Home() {
                   : "text-slate-400 hover:bg-slate-800 hover:text-white"
               }`}
             >
-              {item.label}
+              <span className="flex items-center justify-between">
+                <span>{item.label}</span>
+
+                {item.id === "alerts" && alerts.length > 0 && (
+                  <span className="ml-3 flex h-6 min-w-6 items-center justify-center rounded-full bg-red-500 px-2 text-xs font-bold text-white">
+                    {alerts.length}
+                  </span>
+                )}
+              </span>
             </button>
           ))}
         </nav>
@@ -218,7 +284,6 @@ export default function Home() {
 
       {/* MAIN CONTENT */}
       <main className="min-w-0 flex-1 p-6 md:p-8">
-
         <header className="flex flex-col gap-4 border-b border-slate-800 pb-6 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <p className="text-sm text-slate-400">Daily overview</p>
@@ -232,10 +297,97 @@ export default function Home() {
           </div>
         </header>
 
+        {/* SOURCE HEALTH SECTION */}
+        {activeSection === "dashboard" && (
+          <section className="mt-8">
+            <h3 className="text-lg font-semibold">Source Health</h3>
+
+            <p className="mt-2 text-sm text-slate-400">
+              Collection status and latest publication information for configured sources.
+            </p>
+
+            {sourceHealthLoading && (
+              <p className="mt-4 text-sm text-slate-400">
+                Loading source information...
+              </p>
+            )}
+
+            {sourceHealthError && (
+              <p className="mt-4 text-sm text-red-400">
+                {sourceHealthError}
+              </p>
+            )}
+
+            {!sourceHealthLoading && !sourceHealthError && (
+              <div className="mt-5 overflow-x-auto rounded-xl border border-slate-800">
+                <table className="w-full min-w-[700px] text-left text-sm">
+                  <thead className="bg-[#0f172a] text-slate-400">
+                    <tr>
+                      <th className="p-4">Source</th>
+                      <th className="p-4">Status</th>
+                      <th className="p-4">Fetched</th>
+                      <th className="p-4">Last 24h</th>
+                      <th className="p-4">Inserted</th>
+                      <th className="p-4">Latest Article</th>
+                    </tr>
+                  </thead>
+
+                  <tbody>
+                    {sourceHealth.map((source) => (
+                      <tr
+                        key={source.source_name}
+                        className="border-t border-slate-800"
+                      >
+                        <td className="p-4 font-medium text-slate-200">
+                          {source.source_name}
+                        </td>
+
+                        <td className="p-4">
+                          <span
+                            className={
+                              source.fetch_status === "success"
+                                ? "text-green-400"
+                                : "text-red-400"
+                            }
+                          >
+                            {source.fetch_status}
+                          </span>
+                        </td>
+
+                        <td className="p-4 text-slate-300">
+                          {source.total_fetched}
+                        </td>
+
+                        <td className="p-4 text-slate-300">
+                          {source.recent_articles}
+                        </td>
+
+                        <td className="p-4 text-slate-300">
+                          {source.inserted_articles}
+                        </td>
+
+                        <td className="p-4 text-slate-400">
+                          {source.latest_published_at
+                            ? new Date(
+                                source.latest_published_at
+                              ).toLocaleString("en-IN")
+                            : "N/A"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        )}
+
         {/* WATCHLIST SECTION */}
         {activeSection === "watchlist" && (
           <section className="mt-8">
-            <h3 className="text-lg font-semibold">Technology Watchlist</h3>
+            <h3 className="text-lg font-semibold">
+              Technology Watchlist
+            </h3>
 
             <p className="mt-2 text-sm text-slate-400">
               Add technologies you want to monitor for relevant updates.
@@ -303,7 +455,9 @@ export default function Home() {
         {/* ALERTS SECTION */}
         {activeSection === "alerts" && (
           <section className="mt-8">
-            <h3 className="text-lg font-semibold">Technology Alerts</h3>
+            <h3 className="text-lg font-semibold">
+              Technology Alerts
+            </h3>
 
             <p className="mt-2 text-sm text-slate-400">
               Recent articles matching your monitored technologies.
@@ -318,7 +472,7 @@ export default function Home() {
             <div className="mt-6 space-y-4">
               {alerts.length === 0 && (
                 <p className="text-sm text-slate-400">
-                  No alerts available yet. Add technologies to your watchlist
+                  No unread alerts available yet. Add technologies to your watchlist
                   and check again after alert generation.
                 </p>
               )}
@@ -326,23 +480,15 @@ export default function Home() {
               {alerts.map((alert) => (
                 <article
                   key={alert.id}
-                  className={`rounded-xl border bg-[#0f172a] p-5 ${
-                    alert.is_read
-                      ? "border-slate-800"
-                      : "border-cyan-500/40"
-                  }`}
+                  className="rounded-xl border border-cyan-500/40 bg-[#0f172a] p-5"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <span className="rounded-md bg-cyan-400/10 px-3 py-1 text-xs font-semibold text-cyan-300">
                       {alert.technology}
                     </span>
 
-                    <span
-                      className={`text-xs ${
-                        alert.is_read ? "text-slate-500" : "text-cyan-300"
-                      }`}
-                    >
-                      {alert.is_read ? "Read" : "Unread"}
+                    <span className="text-xs text-cyan-300">
+                      Unread
                     </span>
                   </div>
 
@@ -350,16 +496,23 @@ export default function Home() {
                     {alert.article_title}
                   </h4>
 
-                  <p className="mt-3 text-sm leading-6 text-slate-400">
-                    {alert.article_summary || "No AI summary available yet."}
-                  </p>
+                  <div className="mt-3 rounded-lg border border-slate-800 bg-[#0b1120] p-4">
+                    <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-cyan-400">
+                      AI Summary
+                    </p>
+
+                    <p className="text-sm leading-6 text-slate-300">
+                      {alert.article_summary ||
+                        "AI analysis is pending for this article. The summary will appear after successful processing."}
+                    </p>
+                  </div>
 
                   <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
                     <span className="text-xs text-slate-500">
                       Category: {alert.category}
                     </span>
 
-                    <div className="flex flex-wrap gap-4">
+                    <div className="flex flex-wrap items-center gap-4">
                       {alert.article_url && (
                         <a
                           href={alert.article_url}
@@ -371,15 +524,16 @@ export default function Home() {
                         </a>
                       )}
 
-                      {!alert.is_read && (
-                        <button
-                          type="button"
-                          onClick={() => handleMarkAlertRead(alert.id)}
-                          className="text-xs font-medium text-slate-300 hover:text-white"
-                        >
-                          Mark as read
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        disabled={markingAlertId === alert.id}
+                        onClick={() => handleMarkAlertRead(alert.id)}
+                        className="rounded-lg bg-cyan-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-cyan-400 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {markingAlertId === alert.id
+                          ? "Updating..."
+                          : "Mark as read"}
+                      </button>
                     </div>
                   </div>
                 </article>
@@ -396,11 +550,15 @@ export default function Home() {
             </h3>
 
             {loading && (
-              <p className="mt-5 text-slate-400">Loading articles...</p>
+              <p className="mt-5 text-slate-400">
+                Loading articles...
+              </p>
             )}
 
             {error && (
-              <p className="mt-5 text-red-400">Error: {error}</p>
+              <p className="mt-5 text-red-400">
+                Error: {error}
+              </p>
             )}
 
             {!loading && !error && articles.length === 0 && (
@@ -410,97 +568,111 @@ export default function Home() {
             )}
 
             <div className="mt-5 space-y-4">
-              {!loading && !error && articles.map((article) => (
-                <article
-                  key={article.id}
-                  className="rounded-xl border border-slate-800 bg-[#0f172a] p-5 transition hover:border-cyan-500/40"
-                >
-                  {article.category === "vulnerability" && (
-                    <div className="mb-4 flex flex-wrap items-center gap-3">
-                      {article.cve_id && (
-                        <span className="rounded-md bg-slate-800 px-3 py-1 text-xs font-semibold text-cyan-300">
-                          {article.cve_id}
-                        </span>
-                      )}
+              {!loading &&
+                !error &&
+                articles.map((article) => (
+                  <article
+                    key={article.id}
+                    className="rounded-xl border border-slate-800 bg-[#0f172a] p-5 transition hover:border-cyan-500/40"
+                  >
+                    {article.category === "vulnerability" && (
+                      <div className="mb-4 flex flex-wrap items-center gap-3">
+                        {article.cve_id && (
+                          <span className="rounded-md bg-slate-800 px-3 py-1 text-xs font-semibold text-cyan-300">
+                            {article.cve_id}
+                          </span>
+                        )}
 
-                      {article.severity && (
-                        <span className={`rounded-md px-3 py-1 text-xs font-bold ${
-                          article.severity === "CRITICAL"
-                            ? "bg-red-500/20 text-red-400"
-                            : article.severity === "HIGH"
-                            ? "bg-orange-500/20 text-orange-400"
-                            : article.severity === "MEDIUM"
-                            ? "bg-yellow-500/20 text-yellow-400"
-                            : "bg-green-500/20 text-green-400"
-                        }`}>
-                          {article.severity}
-                        </span>
-                      )}
+                        {article.severity && (
+                          <span
+                            className={`rounded-md px-3 py-1 text-xs font-bold ${
+                              article.severity === "CRITICAL"
+                                ? "bg-red-500/20 text-red-400"
+                                : article.severity === "HIGH"
+                                ? "bg-orange-500/20 text-orange-400"
+                                : article.severity === "MEDIUM"
+                                ? "bg-yellow-500/20 text-yellow-400"
+                                : "bg-green-500/20 text-green-400"
+                            }`}
+                          >
+                            {article.severity}
+                          </span>
+                        )}
 
-                      {article.cvss !== null && article.cvss !== undefined && (
-                        <span className="text-xs text-slate-400">
-                          CVSS: <strong className="text-slate-200">{article.cvss}</strong>
-                        </span>
-                      )}
-                    </div>
-                  )}
-
-                  <h4 className="text-base font-semibold leading-relaxed text-slate-100">
-                    {article.title}
-                  </h4>
-
-                  <p className="mt-3 text-sm leading-6 text-slate-400">
-                    {article.summary || (
-                      article.category === "vulnerability"
-                        ? "AI analysis pending. Showing the original vulnerability description."
-                        : "No summary available."
+                        {article.cvss !== null &&
+                          article.cvss !== undefined && (
+                            <span className="text-xs text-slate-400">
+                              CVSS:{" "}
+                              <strong className="text-slate-200">
+                                {article.cvss}
+                              </strong>
+                            </span>
+                          )}
+                      </div>
                     )}
-                  </p>
 
-                  {article.category === "vulnerability" && (
-                    <div className="mt-4 flex flex-wrap gap-4 text-xs text-slate-400">
-                      {article.affected_product && (
+                    <h4 className="text-base font-semibold leading-relaxed text-slate-100">
+                      {article.title}
+                    </h4>
+
+                    <p className="mt-3 text-sm leading-6 text-slate-400">
+                      {article.summary ||
+                        (article.category === "vulnerability"
+                          ? "AI analysis pending. Showing the original vulnerability description."
+                          : "No summary available.")}
+                    </p>
+
+                    {article.category === "vulnerability" && (
+                      <div className="mt-4 flex flex-wrap gap-4 text-xs text-slate-400">
+                        {article.affected_product && (
+                          <span>
+                            Affected product:{" "}
+                            <strong className="text-slate-300">
+                              {article.affected_product}
+                            </strong>
+                          </span>
+                        )}
+
                         <span>
-                          Affected product:{" "}
-                          <strong className="text-slate-300">
-                            {article.affected_product}
+                          Exploited in wild:{" "}
+                          <strong
+                            className={
+                              article.exploited_in_wild
+                                ? "text-red-400"
+                                : "text-slate-300"
+                            }
+                          >
+                            {article.exploited_in_wild
+                              ? "Yes"
+                              : "Not confirmed"}
                           </strong>
                         </span>
-                      )}
+                      </div>
+                    )}
 
+                    <div className="mt-4 flex flex-wrap gap-4 text-xs text-slate-500">
+                      <span>Category: {article.category}</span>
                       <span>
-                        Exploited in wild:{" "}
-                        <strong className={article.exploited_in_wild ? "text-red-400" : "text-slate-300"}>
-                          {article.exploited_in_wild ? "Yes" : "Not confirmed"}
-                        </strong>
+                        Importance: {article.importance ?? "N/A"}/5
                       </span>
+                      <span>Source: {article.source}</span>
                     </div>
-                  )}
 
-                  <div className="mt-4 flex flex-wrap gap-4 text-xs text-slate-500">
-                    <span>Category: {article.category}</span>
-                    <span>
-                      Importance: {article.importance ?? "N/A"}/5
-                    </span>
-                    <span>Source: {article.source}</span>
-                  </div>
-
-                  {article.url && (
-                    <a
-                      href={article.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="mt-4 inline-block text-xs font-medium text-cyan-400 hover:text-cyan-300"
-                    >
-                      View original source →
-                    </a>
-                  )}
-                </article>
-              ))}
+                    {article.url && (
+                      <a
+                        href={article.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="mt-4 inline-block text-xs font-medium text-cyan-400 hover:text-cyan-300"
+                      >
+                        View original source →
+                      </a>
+                    )}
+                  </article>
+                ))}
             </div>
           </section>
         )}
-
       </main>
     </div>
   );

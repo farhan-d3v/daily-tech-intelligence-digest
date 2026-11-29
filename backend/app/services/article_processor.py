@@ -1,9 +1,10 @@
+
 import time
 from google.genai import errors
 
 from app.database import SessionLocal
 from app.models.articles import Article
-
+from app.models.watchlist import Alert
 from app.services.gemini_service import analyze_article
 
 
@@ -45,14 +46,48 @@ def process_articles():
     db = SessionLocal()
 
     try:
-        articles = db.query(Article).filter(
-            Article.llm_processed == False,
-            Article.category == "vulnerability"
+        # Prioritize articles connected to unread alerts.
+        alert_article_ids = (
+            db.query(Alert.article_id)
+            .filter(Alert.is_read.is_(False))
+            .distinct()
+        )
+
+        alert_articles = db.query(Article).filter(
+            Article.id.in_(alert_article_ids),
+            Article.llm_processed.is_(False),
+            Article.category.in_([
+                "tech_news",
+                "ai_updates",
+                "vulnerability"
+            ])
         ).order_by(
             Article.published_at.asc()
         ).limit(5).all()
 
+        remaining_slots = 5 - len(alert_articles)
+        selected_ids = [article.id for article in alert_articles]
+
+        # Fill unused slots with other oldest pending articles.
+        other_articles = []
+
+        if remaining_slots > 0:
+            other_articles = db.query(Article).filter(
+                Article.llm_processed.is_(False),
+                Article.category.in_([
+                    "tech_news",
+                    "ai_updates",
+                    "vulnerability"
+                ]),
+                ~Article.id.in_(selected_ids)
+            ).order_by(
+                Article.published_at.asc()
+            ).limit(remaining_slots).all()
+
+        articles = alert_articles + other_articles
+
         print(f"Articles selected for processing: {len(articles)}")
+        print(f"Unread-alert articles selected: {len(alert_articles)}")
 
         for article in articles:
 
@@ -94,6 +129,7 @@ def process_articles():
 
     finally:
         db.close()
+
 
 if __name__ == "__main__":
     process_articles()
