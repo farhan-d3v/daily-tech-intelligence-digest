@@ -8,10 +8,14 @@ from app.models.watchlist import Alert
 from app.services.gemini_service import analyze_article
 
 
+BATCH_SIZE = 5
+REQUEST_DELAY_SECONDS = 2
+
+CATEGORIES = ["tech_news", "ai_updates", "vulnerability"]
+
+
 def analyze_with_retry(title, description, category):
-
     for attempt in range(1, 4):
-
         try:
             return analyze_article(
                 title=title,
@@ -20,7 +24,6 @@ def analyze_with_retry(title, description, category):
             )
 
         except errors.APIError as e:
-
             status_code = e.code
 
             if status_code not in [429, 500, 502, 503, 504]:
@@ -32,13 +35,11 @@ def analyze_with_retry(title, description, category):
                 wait_time = 2 ** attempt
                 print(f"Retrying in {wait_time} seconds...")
                 time.sleep(wait_time)
-
             else:
                 raise
 
 
 def process_articles():
-
     successful = 0
     failed = 0
     skipped = 0
@@ -46,52 +47,53 @@ def process_articles():
     db = SessionLocal()
 
     try:
-        # Prioritize articles connected to unread alerts.
         alert_article_ids = (
             db.query(Alert.article_id)
             .filter(Alert.is_read.is_(False))
             .distinct()
         )
 
-        alert_articles = db.query(Article).filter(
-            Article.id.in_(alert_article_ids),
-            Article.llm_processed.is_(False),
-            Article.category.in_([
-                "tech_news",
-                "ai_updates",
-                "vulnerability"
-            ])
-        ).order_by(
-            Article.published_at.asc()
-        ).limit(5).all()
+        alert_articles = (
+            db.query(Article)
+            .filter(
+                Article.id.in_(alert_article_ids),
+                Article.llm_processed.is_(False),
+                Article.category.in_(CATEGORIES),
+                Article.original_description.isnot(None),
+                Article.original_description != ""
+            )
+            .order_by(Article.published_at.desc())
+            .limit(BATCH_SIZE)
+            .all()
+        )
 
-        remaining_slots = 5 - len(alert_articles)
+        remaining_slots = BATCH_SIZE - len(alert_articles)
         selected_ids = [article.id for article in alert_articles]
 
-        # Fill unused slots with other oldest pending articles.
         other_articles = []
 
         if remaining_slots > 0:
-            other_articles = db.query(Article).filter(
-                Article.llm_processed.is_(False),
-                Article.category.in_([
-                    "tech_news",
-                    "ai_updates",
-                    "vulnerability"
-                ]),
-                ~Article.id.in_(selected_ids)
-            ).order_by(
-                Article.published_at.asc()
-            ).limit(remaining_slots).all()
+            other_articles = (
+                db.query(Article)
+                .filter(
+                    Article.llm_processed.is_(False),
+                    Article.category.in_(CATEGORIES),
+                    Article.original_description.isnot(None),
+                    Article.original_description != "",
+                    ~Article.id.in_(selected_ids)
+                )
+                .order_by(Article.published_at.desc())
+                .limit(remaining_slots)
+                .all()
+            )
 
         articles = alert_articles + other_articles
 
-        print(f"Articles selected for processing: {len(articles)}")
+        print(f"Articles selected: {len(articles)}")
         print(f"Unread-alert articles selected: {len(alert_articles)}")
 
-        for article in articles:
-
-            if not article.original_description or not article.original_description.strip():
+        for index, article in enumerate(articles):
+            if not article.original_description.strip():
                 print(f"Skipped (empty description): {article.title}")
                 skipped += 1
                 continue
@@ -112,6 +114,9 @@ def process_articles():
                 successful += 1
 
                 print(f"Successfully processed: {article.title}")
+
+                if index < len(articles) - 1:
+                    time.sleep(REQUEST_DELAY_SECONDS)
 
             except Exception as e:
                 db.rollback()
