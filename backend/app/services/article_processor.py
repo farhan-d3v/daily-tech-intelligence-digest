@@ -1,5 +1,6 @@
 
 import time
+
 from google.genai import errors
 from sqlalchemy import func
 
@@ -12,13 +13,11 @@ from app.services.gemini_service import analyze_article
 BATCH_SIZE = 5
 REQUEST_DELAY_SECONDS = 2
 
-CATEGORY_LIMITS = {
-    "tech_news": 2,
-    "ai_updates": 2,
-    "vulnerability": 1,
-}
-
-CATEGORIES = list(CATEGORY_LIMITS.keys())
+CATEGORIES = [
+    "tech_news",
+    "ai_updates",
+    "vulnerability",
+]
 
 
 def analyze_with_retry(title, description, category):
@@ -63,30 +62,27 @@ def process_articles():
         selected_articles = []
         selected_ids = set()
 
-        def get_pending_articles(
-            category,
-            limit,
-            alerts_only=False,
-            exclude_ids=None
-        ):
-            if limit <= 0:
-                return []
-
-            query = db.query(Article).filter(
+        def pending_query(category):
+            return db.query(Article).filter(
                 Article.llm_processed.is_(False),
                 Article.category == category,
                 Article.original_description.isnot(None),
                 func.trim(Article.original_description) != ""
             )
 
-            excluded_ids = set(selected_ids)
+        def get_pending_articles(
+            category,
+            limit,
+            alerts_only=False
+        ):
+            if limit <= 0:
+                return []
 
-            if exclude_ids:
-                excluded_ids.update(exclude_ids)
+            query = pending_query(category)
 
-            if excluded_ids:
+            if selected_ids:
                 query = query.filter(
-                    ~Article.id.in_(excluded_ids)
+                    ~Article.id.in_(selected_ids)
                 )
 
             if alerts_only:
@@ -101,68 +97,80 @@ def process_articles():
                 .all()
             )
 
-        # Allocate the target number of articles for each category.
-        for category, category_limit in CATEGORY_LIMITS.items():
+        # Count eligible pending articles in each category.
+        pending_counts = {
+            category: pending_query(category).count()
+            for category in CATEGORIES
+        }
 
+        # Give every category with pending articles one slot.
+        allocations = {
+            category: 1 if pending_counts[category] > 0 else 0
+            for category in CATEGORIES
+        }
+
+        remaining_slots = BATCH_SIZE - sum(allocations.values())
+
+        # Allocate remaining slots to the largest backlogs.
+        while remaining_slots > 0:
+            available_categories = [
+                category
+                for category in CATEGORIES
+                if allocations[category] < pending_counts[category]
+            ]
+
+            if not available_categories:
+                break
+
+            category = max(
+                available_categories,
+                key=lambda item: (
+                    pending_counts[item] - allocations[item]
+                )
+            )
+
+            allocations[category] += 1
+            remaining_slots -= 1
+
+        print("\n========== BACKLOG REPORT ==========")
+
+        for category in CATEGORIES:
+            print(
+                f"{category}: "
+                f"{pending_counts[category]} pending, "
+                f"{allocations[category]} allocated"
+            )
+
+        print("====================================")
+
+        # Select articles using the calculated allocation.
+        for category in CATEGORIES:
+            limit = allocations[category]
+
+            if limit <= 0:
+                continue
+
+            # Prioritize unread watchlist-alert articles.
             category_articles = get_pending_articles(
                 category,
-                category_limit,
+                limit,
                 alerts_only=True
             )
 
-            remaining = category_limit - len(category_articles)
+            remaining = limit - len(category_articles)
 
+            # Fill remaining category slots with newest articles.
             if remaining > 0:
                 category_articles += get_pending_articles(
                     category,
                     remaining,
-                    alerts_only=False,
-                    exclude_ids=[
-                        article.id for article in category_articles
-                    ]
+                    alerts_only=False
                 )
 
             for article in category_articles:
                 if article.id not in selected_ids:
                     selected_articles.append(article)
                     selected_ids.add(article.id)
-
-        # Fill unused slots from any category with pending articles.
-        remaining_slots = BATCH_SIZE - len(selected_articles)
-
-        if remaining_slots > 0:
-            for category in CATEGORIES:
-                if remaining_slots <= 0:
-                    break
-
-                extra_articles = get_pending_articles(
-                    category,
-                    remaining_slots,
-                    alerts_only=True
-                )
-
-                for article in extra_articles:
-                    selected_articles.append(article)
-                    selected_ids.add(article.id)
-                    remaining_slots -= 1
-
-                if remaining_slots <= 0:
-                    break
-
-                extra_articles = get_pending_articles(
-                    category,
-                    remaining_slots,
-                    alerts_only=False
-                )
-
-                for article in extra_articles:
-                    if article.id not in selected_ids:
-                        selected_articles.append(article)
-                        selected_ids.add(article.id)
-                        remaining_slots -= 1
-
-                    if remaining_slots <= 0:
-                        break
 
         print("\n========== SELECTION REPORT ==========")
         print("Total selected:", len(selected_articles))
