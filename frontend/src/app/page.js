@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 
-const API = "http://localhost:8000";
+const API  = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 const ALERT_CHECK_INTERVAL = 15000;
 
 const sections = {
