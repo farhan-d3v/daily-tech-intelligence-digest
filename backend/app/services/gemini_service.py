@@ -1,9 +1,12 @@
+
 import json
 import re
 import os
+
 from dotenv import load_dotenv
 from google import genai
 from google.genai import errors
+
 
 load_dotenv()
 
@@ -17,7 +20,7 @@ client = genai.Client(api_key=API_KEY)
 MODEL = "gemini-3.5-flash-lite"
 
 
-def generate_summary(title,description,category):
+def generate_summary(title, description, category):
     prompt = f"""
     You are a technology news analyst.
 
@@ -59,9 +62,9 @@ def validate_analysis(result):
         raise ValueError("Invalid summary")
 
     sentences = re.split(
-            r'(?<=[.!?])\s+',
-            result["summary"].strip()
-        )
+        r'(?<=[.!?])\s+',
+        result["summary"].strip()
+    )
 
     if len(sentences) != 2:
         raise ValueError("Summary must contain exactly two sentences")
@@ -84,8 +87,6 @@ def validate_analysis(result):
     }
 
 
-
-
 def analyze_article(title, description, category):
 
     if category.lower() in ["vulnerability", "vulnerabilities"]:
@@ -95,13 +96,15 @@ You are a cybersecurity vulnerability analyst.
 
 Analyze the vulnerability information carefully.
 
-Your two-sentence summary must:
-- Explain the security weakness in simple language.
-- Identify the affected software or product if stated.
-- Explain the potential impact of exploitation if supported by the source.
-- Include the recommended fix or mitigation if the source provides one.
-- If no fix is mentioned, do not invent one.
-- Use clear language suitable for developers and security professionals.
+Your summary MUST contain exactly TWO complete sentences.
+
+Sentence 1:
+Explain the security weakness and identify the affected
+software or product if stated.
+
+Sentence 2:
+Explain the potential impact and recommended fix or
+mitigation if the source provides one.
 
 Important rules:
 - Use only facts supported by the supplied description.
@@ -110,22 +113,29 @@ Important rules:
 - Do not claim that a vulnerability is actively exploited unless
   the source explicitly confirms it.
 - Do not make assumptions about patches or available fixes.
-- Write exactly two complete sentences.
 """
 
     else:
 
         instructions = """
-        You are a technology news and AI analyst.
+You are a technology news and AI analyst.
 
-        Analyze the article and identify its main development.
+Analyze the article and identify its main development.
 
-        Summary rules:
-        - Write exactly two sentences.
-        - Explain the main development and its significance.
-        - Include only information supported by the source.
-        - Do not invent facts.
-        """
+Your summary MUST contain exactly TWO complete sentences.
+
+Sentence 1:
+Explain the main development clearly.
+
+Sentence 2:
+Explain its significance, impact, or implications.
+
+Rules:
+- Use simple, professional language.
+- Include only information supported by the source.
+- Do not invent facts.
+- Avoid unnecessary details.
+"""
 
     prompt = f"""
     {instructions}
@@ -137,7 +147,7 @@ Important rules:
     Return ONLY valid JSON in this format:
 
     {{
-        "summary": "Exactly two sentences.",
+        "summary": "Exactly two complete sentences.",
         "subcategory": "A specific topic",
         "importance": 3
     }}
@@ -152,17 +162,52 @@ Important rules:
     Importance must be an integer from 1 to 5.
     """
 
-    response = client.models.generate_content(
-        model=MODEL,
-        contents=prompt,
-        config={
-            "response_mime_type": "application/json"
-        }
-    )
+    for attempt in range(2):
 
-    result = json.loads(response.text)
+        try:
+            response = client.models.generate_content(
+                model=MODEL,
+                contents=prompt,
+                config={
+                    "response_mime_type": "application/json"
+                }
+            )
 
-    return validate_analysis(result)
+            if not response.text:
+                raise ValueError("Gemini returned an empty response")
+
+            result = json.loads(response.text)
+
+            return validate_analysis(result)
+
+        except (ValueError, json.JSONDecodeError) as e:
+
+            if attempt == 0:
+
+                print(f"Invalid Gemini response: {e}")
+                print("Retrying with stricter instructions...")
+
+                prompt += """
+
+IMPORTANT CORRECTION:
+
+Your previous response did not pass validation.
+
+Return a corrected JSON response.
+
+The summary MUST contain exactly TWO complete sentences.
+Use one full stop to end each sentence.
+Do not return one sentence or three sentences.
+Keep the subcategory and importance fields valid.
+Return ONLY valid JSON.
+"""
+
+            else:
+
+                raise ValueError(
+                    f"Gemini failed validation after retry: {e}"
+                )
+
 
 if __name__ == "__main__":
 
