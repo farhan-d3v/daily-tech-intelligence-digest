@@ -1,6 +1,7 @@
 
 import time
 from google.genai import errors
+from sqlalchemy import func
 
 from app.database import SessionLocal
 from app.models.articles import Article
@@ -11,7 +12,13 @@ from app.services.gemini_service import analyze_article
 BATCH_SIZE = 5
 REQUEST_DELAY_SECONDS = 2
 
-CATEGORIES = ["tech_news", "ai_updates", "vulnerability"]
+CATEGORY_LIMITS = {
+    "tech_news": 2,
+    "ai_updates": 2,
+    "vulnerability": 1,
+}
+
+CATEGORIES = list(CATEGORY_LIMITS.keys())
 
 
 def analyze_with_retry(title, description, category):
@@ -53,50 +60,124 @@ def process_articles():
             .distinct()
         )
 
-        alert_articles = (
-            db.query(Article)
-            .filter(
-                Article.id.in_(alert_article_ids),
+        selected_articles = []
+        selected_ids = set()
+
+        def get_pending_articles(
+            category,
+            limit,
+            alerts_only=False,
+            exclude_ids=None
+        ):
+            if limit <= 0:
+                return []
+
+            query = db.query(Article).filter(
                 Article.llm_processed.is_(False),
-                Article.category.in_(CATEGORIES),
+                Article.category == category,
                 Article.original_description.isnot(None),
-                Article.original_description != ""
+                func.trim(Article.original_description) != ""
             )
-            .order_by(Article.published_at.desc())
-            .limit(BATCH_SIZE)
-            .all()
-        )
 
-        remaining_slots = BATCH_SIZE - len(alert_articles)
-        selected_ids = [article.id for article in alert_articles]
+            excluded_ids = set(selected_ids)
 
-        other_articles = []
+            if exclude_ids:
+                excluded_ids.update(exclude_ids)
 
-        if remaining_slots > 0:
-            other_articles = (
-                db.query(Article)
-                .filter(
-                    Article.llm_processed.is_(False),
-                    Article.category.in_(CATEGORIES),
-                    Article.original_description.isnot(None),
-                    Article.original_description != "",
-                    ~Article.id.in_(selected_ids)
+            if excluded_ids:
+                query = query.filter(
+                    ~Article.id.in_(excluded_ids)
                 )
+
+            if alerts_only:
+                query = query.filter(
+                    Article.id.in_(alert_article_ids)
+                )
+
+            return (
+                query
                 .order_by(Article.published_at.desc())
-                .limit(remaining_slots)
+                .limit(limit)
                 .all()
             )
 
-        articles = alert_articles + other_articles
+        # Allocate the target number of articles for each category.
+        for category, category_limit in CATEGORY_LIMITS.items():
 
-        print(f"Articles selected: {len(articles)}")
-        print(f"Unread-alert articles selected: {len(alert_articles)}")
+            category_articles = get_pending_articles(
+                category,
+                category_limit,
+                alerts_only=True
+            )
 
-        for index, article in enumerate(articles):
-            if not article.original_description.strip():
-                print(f"Skipped (empty description): {article.title}")
-                skipped += 1
-                continue
+            remaining = category_limit - len(category_articles)
+
+            if remaining > 0:
+                category_articles += get_pending_articles(
+                    category,
+                    remaining,
+                    alerts_only=False,
+                    exclude_ids=[
+                        article.id for article in category_articles
+                    ]
+                )
+
+            for article in category_articles:
+                if article.id not in selected_ids:
+                    selected_articles.append(article)
+                    selected_ids.add(article.id)
+
+        # Fill unused slots from any category with pending articles.
+        remaining_slots = BATCH_SIZE - len(selected_articles)
+
+        if remaining_slots > 0:
+            for category in CATEGORIES:
+                if remaining_slots <= 0:
+                    break
+
+                extra_articles = get_pending_articles(
+                    category,
+                    remaining_slots,
+                    alerts_only=True
+                )
+
+                for article in extra_articles:
+                    selected_articles.append(article)
+                    selected_ids.add(article.id)
+                    remaining_slots -= 1
+
+                if remaining_slots <= 0:
+                    break
+
+                extra_articles = get_pending_articles(
+                    category,
+                    remaining_slots,
+                    alerts_only=False
+                )
+
+                for article in extra_articles:
+                    if article.id not in selected_ids:
+                        selected_articles.append(article)
+                        selected_ids.add(article.id)
+                        remaining_slots -= 1
+
+                    if remaining_slots <= 0:
+                        break
+
+        print("\n========== SELECTION REPORT ==========")
+        print("Total selected:", len(selected_articles))
+
+        for category in CATEGORIES:
+            count = sum(
+                1 for article in selected_articles
+                if article.category == category
+            )
+            print(f"{category}: {count}")
+
+        print("======================================")
+
+        # Process selected articles.
+        for index, article in enumerate(selected_articles):
 
             try:
                 result = analyze_with_retry(
@@ -115,9 +196,6 @@ def process_articles():
 
                 print(f"Successfully processed: {article.title}")
 
-                if index < len(articles) - 1:
-                    time.sleep(REQUEST_DELAY_SECONDS)
-
             except Exception as e:
                 db.rollback()
                 failed += 1
@@ -125,8 +203,11 @@ def process_articles():
                 print(f"Failed to process: {article.title}")
                 print("Error:", e)
 
+            if index < len(selected_articles) - 1:
+                time.sleep(REQUEST_DELAY_SECONDS)
+
         print("\n========== PROCESSING REPORT ==========")
-        print("Total selected:", len(articles))
+        print("Total selected:", len(selected_articles))
         print("Successfully processed:", successful)
         print("Failed:", failed)
         print("Skipped:", skipped)
